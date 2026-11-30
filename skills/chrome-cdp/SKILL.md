@@ -1,13 +1,20 @@
 ---
 name: chrome-cdp
-description: Interact with the local Chrome/Edge session over CDP — list tabs, screenshot, snapshot, drive canvas drags, and transfer cookies plus localStorage into an independent browser profile (only on explicit user approval after being asked to inspect, debug, or interact with a page open in Chrome)
+description: Interact with the local Chrome/Edge session over CDP — list tabs, screenshot, snapshot, drive canvas drags, and transfer cookies plus localStorage into an independent browser profile. Trigger when asked to inspect, debug, or interact with a page open in the live browser, or when a task needs the login state of the system default browser reused in a separate profile; reading a logged-in session needs explicit user approval first.
 ---
 
 # Chrome CDP
 
-> **Maintained distribution: chrome-cdp-kit.** Upstream commands are unchanged; the additions are listed at the end. Based on chrome-cdp-skill v1.1.0 (`ffea76a2`, MIT).
-
 Lightweight Chrome DevTools Protocol CLI. Connects directly via WebSocket — no Puppeteer, works with 100+ tabs, instant connection.
+
+## When to use
+
+Two triggers, one consent rule:
+
+1. **Live page work.** The user asks what is on a page they already have open, or asks you to click, type, navigate, screenshot, or debug it.
+2. **Login-state reuse.** The task needs the session the user already holds in their system default browser — an authenticated page to keep driving, or a separate profile to run in — so the state moves instead of the user logging in again.
+
+Both start by asking once. Enabling remote debugging is the user's action, not something the CLI can do, and the "Allow remote debugging?" dialog is answered by them too. Then either `list` finds the tabs, or the login-state commands below move cookies plus `localStorage`.
 
 ## Prerequisites
 
@@ -47,7 +54,7 @@ scripts/cdp.mjs eval <target> <expr>
 
 > **Watch out:** avoid index-based selection (`querySelectorAll(...)[i]`) across multiple `eval` calls when the DOM can change between them (e.g. after clicking Ignore, card indices shift). Collect all data in one `eval` or use stable selectors.
 
-### Other commands
+### Page commands
 
 ```bash
 scripts/cdp.mjs html    <target> [selector]   # full page or element HTML
@@ -62,6 +69,37 @@ scripts/cdp.mjs evalraw <target> <method> [json]  # raw CDP command passthrough
 scripts/cdp.mjs open    [url]                  # open new tab (shares the browser daemon; the tab still needs its own Allow)
 scripts/cdp.mjs stop    [target]               # stop daemon(s)
 ```
+
+### Login state
+
+Move cookies and `localStorage` from the browser you are using into another profile. These commands use **one browser-level connection per browser per run** (not a per-tab daemon), so a consent dialog appears at most once per browser per run.
+
+```bash
+# what is visible; no secrets printed
+scripts/cdp.mjs doctor
+
+# read the live browser (one connection, one Allow prompt)
+scripts/cdp.mjs auth export --out auth.json --origin https://github.com
+
+# write into an already running browser
+scripts/cdp.mjs auth import --auth auth.json --port-file "$TEMP/target-profile/DevToolsActivePort"
+
+# export -> launch a dedicated profile -> import, keeping the payload in memory
+scripts/cdp.mjs auth sync --browser edge --profile "$TEMP/cdp-profile" --origin https://github.com
+
+# start an independent browser, optionally importing a payload
+scripts/cdp.mjs launch --profile "$TEMP/cdp-profile" --auth auth.json --url https://github.com
+```
+
+`launch` starts a separate browser that keeps running after the CLI exits. Notes:
+
+- `--profile` must be a **dedicated** directory; never the user's daily profile.
+- The source browser is auto-detected as the newest default-profile `DevToolsActivePort`. When the system default browser must be the source and another debuggable browser is also running, pass `--port-file` or `--source-profile` instead of relying on the guess.
+- `auth.json` is plaintext credentials. Prefer `auth sync`; delete exports; never commit or paste them.
+- The browser may ask "Allow remote debugging?" (source and, for a profile with data, the target). Ask the user to approve once; do not loop.
+- After launch/sync, point other clients at the new instance with `CDP_PORT_FILE="$TEMP/cdp-profile/DevToolsActivePort"`.
+- Device-bound sessions and 2FA may still require re-verification; report that instead of retrying.
+- Only `localStorage` for origins passed with `--origin` moves; `sessionStorage`/IndexedDB do not.
 
 ## Coordinates
 
@@ -85,35 +123,4 @@ CSS px = screenshot image px / DPR
 - `WebSocket error: error` / `WebSocket rejected ...`: Chromium 128+ origin allowlist. Relaunch the browser with `--remote-allow-origins=*`; `launch` / `auth sync` already pass it.
 - `listen EPERM ... cdp-*.sock`: the sandbox denies Unix socket `bind()`. Set `CDP_DAEMON_TCP=1`; the daemon then uses a loopback port published with a token in `<runtime>/cdp-<id>.port`.
 - Canvas drag does nothing: use `drag`, not `clickxy` — a click sends no intermediate `mouseMoved` events with `buttons: 1`.
-- An Allow prompt on every command: each tab gets its own daemon, and `list` / `open` share one browser-level daemon, so ask once per tab and once per browser start. `auth` / `launch` / `doctor` use one browser-level connection per run instead. `cdp stop` (no target) drops all of them.
-
-
-## Kit additions (chrome-cdp-kit)
-
-Kit commands use **one browser-level connection per browser per run** (not a per-tab daemon), so a consent prompt appears at most once per browser per run.
-
-```bash
-# what is visible; no secrets printed
-scripts/cdp.mjs doctor
-
-# read the live browser (one connection, one Allow prompt)
-scripts/cdp.mjs auth export --out auth.json --origin https://github.com
-
-# write into an already running browser
-scripts/cdp.mjs auth import --auth auth.json --port-file "$TEMP/target-profile/DevToolsActivePort"
-
-# export → launch a dedicated profile → import, keeping the payload in memory
-scripts/cdp.mjs auth sync --browser edge --profile "$TEMP/cdp-profile" --origin https://github.com
-
-# start an independent browser, optionally importing a payload
-scripts/cdp.mjs launch --profile "$TEMP/cdp-profile" --auth auth.json --url https://github.com
-```
-
-Rules:
-
-- `--profile` must be a **dedicated** directory; never the user's daily profile.
-- `auth.json` is plaintext credentials. Prefer `auth sync`; delete exports; never commit or paste them.
-- The browser may ask "Allow remote debugging?" (source and, for a profile with data, the target). Ask the user to approve once; do not loop.
-- After launch/sync, point other clients at the new instance with `CDP_PORT_FILE="$TEMP/cdp-profile/DevToolsActivePort"`.
-- Device-bound sessions and 2FA may still require re-verification; report that instead of retrying.
-- Only `localStorage` for origins passed with `--origin` moves; `sessionStorage`/IndexedDB do not.
+- An Allow prompt on every command: each tab gets its own daemon, and `list` / `open` share a browser-level daemon, so ask once per tab and once per browser start. The login-state commands use one browser-level connection per run instead. `cdp stop` (no target) drops all of them.

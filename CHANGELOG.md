@@ -1,6 +1,6 @@
 # Changelog
 
-Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on top of the upstream version.
+Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on this repo's own line.
 
 ## [Unreleased]
 
@@ -18,6 +18,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on top of the up
 
 ### Changed
 
+- **Independent release line.** Nothing here describes itself as a fork that tracks upstream any
+  more. The README keeps one comparison table and one attribution sentence; the "no breaking
+  changes to upstream commands" line, the upstream/flat command headings and the `upstream`
+  consent wording are gone. `docs/UPSTREAM.md` shrinks to provenance plus the extension surface —
+  sync procedure, conflict checklist and issue triage are deleted. `CONTRIBUTING.md`,
+  `package.json` and `NOTICE` follow.
 - Packaging is CI-only (`.github/workflows/release.yml`): a tag push runs the tests, checks the tag
   against `package.json`, and writes the GitHub Release notes from `CHANGELOG.md`
   (`scripts/release-notes.mjs`). No credentials: the default `GITHUB_TOKEN` is enough.
@@ -28,6 +34,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on top of the up
 
 ### Documentation
 
+- The skill's trigger conditions now cover login-state reuse, not only live-page work: a task that
+  needs the session held by the user's system default browser selects this skill too. `SKILL.md`
+  gains a **When to use** section that keeps the consent rule next to both triggers, and records
+  that the source browser is guessed from the newest `DevToolsActivePort` — `--port-file` /
+  `--source-profile` pin it when the default browser must be the source.
+- `SKILL.md` reads as a standalone skill now. The baseline-version blockquote, the "Kit additions"
+  heading and every provenance note are gone: triggers, one command list, one set of rules. A
+  skill file is read by an agent deciding what to do, not by someone checking a fork's history;
+  attribution stays in `NOTICE`, the README and `docs/UPSTREAM.md`.
 - README keeps the product story only. The per-issue fix mapping lives in `docs/UPSTREAM-FIXES.md`
   and in the GitHub Release notes, which the release workflow generates from this changelog.
 
@@ -88,7 +103,6 @@ Upstream baseline: chrome-cdp-skill **v1.1.0** (`ffea76a2`, 2026-06-28).
 - All upstream commands (`list`, `snap`, `eval`, `shot`, `html`, `nav`, `net`, `click`, `clickxy`, `type`, `loadall`, `evalraw`, `open`, `stop`) keep their behaviour, arguments and daemon model.
 - No new runtime dependencies; Node 22+.
 
-## Upstream history
+## Baseline
 
-- **v1.1.0** (2026-06-28): last upstream release; flatpak browser paths merged earlier (2026-03-18).
-- **v1.0.1**: initial public pi skill.
+- **v1.1.0** (2026-06-28): the chrome-cdp-skill release this repo started from; provenance in `docs/UPSTREAM.md`.

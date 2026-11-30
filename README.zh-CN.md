@@ -11,7 +11,9 @@
 - 操作**你正在用的浏览器**——已开的标签页、已登录的会话、当前页面状态；
 - 把这份**登录态**交给一个**全新的独立浏览器 profile**——不用关掉原浏览器，也不用复制 profile 目录。
 
-基于 [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) **v1.1.0**（`ffea76a2`，MIT）。上游代码保持原样，新增功能全部在 `skills/chrome-cdp/scripts/kit/`；上游命令、参数与脚本调用方式完全兼容。
+Agent 侧触发条件两条：要看你已经打开的页面、替你点/输入/调试；或者任务需要**系统默认浏览器**里的登录态（不让你重新登录）。两者都先征求一次同意，见 [SKILL.md](skills/chrome-cdp/SKILL.md#when-to-use)。
+
+由 [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) v1.1.0 分叉而来，此后按本仓库自己的发布线维护；署名见 [NOTICE](NOTICE)。
 
 ## 与原版对比
 
@@ -25,12 +27,10 @@
 | 诊断 | — | `cdp doctor` |
 | 自动化测试 | 无 | 24 个（`node --test`） |
 | CI | 无 | GitHub Actions，Ubuntu + Windows |
-| 文档 | README + SKILL | 另加上游策略、登录态搬运设计、路线图、变更日志 |
+| 文档 | README + SKILL | 另加登录态搬运设计、路线图、变更日志 |
 | 运行时依赖 | 无，Node 22+ | 相同 |
 | 授权模型 | 每标签页一次（daemon） | 每标签页一次 + 每浏览器启动一次（daemon）；新命令每浏览器每次运行一条连接 |
-| 许可证 | MIT | MIT，保留上游版权声明 |
-
-对上游命令没有破坏性改动：`list`、`snap`、`eval`、`shot`、`html`、`nav`、`net`、`click`、`clickxy`、`type`、`loadall`、`evalraw`、`open`、`stop`。
+| 许可证 | MIT | MIT，署名见 NOTICE |
 
 ## 本项目增加了什么
 
@@ -40,7 +40,7 @@
 | `cdp launch --profile DIR` | 在专用 profile 上分离启动独立浏览器，自带调试端口。 |
 | `cdp doctor` | 列出可见的浏览器与 `DevToolsActivePort`，不输出密钥。 |
 | 测试与 CI | 用 `node --test` 与 GitHub Actions 固定行为。 |
-| 维护文档 | 上游基线、两处扩展点、发布流程与路线图。 |
+| 维护文档 | 两处扩展点、发布流程与路线图。 |
 
 ## 安装
 
@@ -104,7 +104,7 @@ Edge：`edge://inspect` 里的远程调试开关（版本提供时）。
 **沙箱环境**（容器、云 IDE）禁止 `AF_UNIX` `bind()` 时会报 `listen EPERM`：设 `CDP_DAEMON_TCP=1`，每标签页 daemon 改走 loopback 端口。
 
 
-## 上游命令
+## 页面命令
 
 ```bash
 cdp list                              # 已开标签页 + 唯一 target 前缀
@@ -124,7 +124,7 @@ cdp open   [url]                      # 新标签页；复用浏览器级 daemon
 cdp stop   [target]
 ```
 
-## 新增命令
+## 登录态命令
 
 ```bash
 # 看当前可见的浏览器与调试端口，不输出密钥
@@ -169,7 +169,7 @@ cdp launch --browser edge --profile "$TEMP/cdp-profile" --auth auth.json --url h
 Chrome/Edge 在一条新的 CDP 连接附加到**有数据的 profile** 时会问「允许远程调试？」。这是安全边界，不是 bug：
 
 - 全新 profile 没有数据也没有登录态；带登录态的 profile 一定会问；
-- 上游页面命令是**每标签页一个 daemon**：每个 tab 授权一次，之后 20 分钟空闲内复用；
+- 页面命令是**每标签页一个 daemon**：每个 tab 授权一次，之后 20 分钟空闲内复用；
 - `list` / `open` 是**每个浏览器启动一个浏览器级 daemon**：找标签页这类命令不再每次都弹；
 - 新增的 auth 命令是**每个浏览器每次运行一条浏览器级连接**：一次 `sync` 最多两次弹窗（源 + 新实例）。
 
@@ -181,7 +181,7 @@ Chrome/Edge 在一条新的 CDP 连接附加到**有数据的 profile** 时会�
 
 ## 维护
 
-- 上游基线与同步流程：[docs/UPSTREAM.md](docs/UPSTREAM.md)
+- 来源与扩展点：[docs/UPSTREAM.md](docs/UPSTREAM.md)
 - 登录态搬运的设计与协议调用：[docs/AUTH-TRANSFER.md](docs/AUTH-TRANSFER.md)
 - 故障排查：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 - 引流手册与文案：[docs/TRAFFIC.md](docs/TRAFFIC.md)
@@ -196,4 +196,4 @@ npm run check   # 语法 + 测试
 
 ## 许可证与署名
 
-MIT。上游代码 Copyright (c) 2026 pasky；新增部分 Copyright (c) 2026 yidasanqian。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+MIT。派生自 chrome-cdp-skill，Copyright (c) 2026 pasky；本项目 Copyright (c) 2026 yidasanqian。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。

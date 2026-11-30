@@ -11,7 +11,9 @@ A Chrome DevTools Protocol toolkit for agents and humans:
 - drive the **live browser you already use** — open tabs, logged-in sessions, current page state;
 - hand that **login state to a new, independent browser profile** — without closing the first browser, without copying its profile directory.
 
-Built on [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) **v1.1.0** (`ffea76a2`, MIT). The upstream code stays intact; every addition lives in `skills/chrome-cdp/scripts/kit/`. Existing upstream commands, arguments and scripts keep working.
+On the agent side it triggers in two cases: a page you already have open needs inspecting or driving, or the task needs the login state held by your **system default browser** so you do not sign in again. Both ask for consent once — see [SKILL.md](skills/chrome-cdp/SKILL.md#when-to-use).
+
+Started as a fork of [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) v1.1.0 and now maintained on this repo's own release line; attribution in [NOTICE](NOTICE).
 
 ## Compared with the original
 
@@ -22,14 +24,12 @@ Built on [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) **v1.1.0*
 | Login-state transfer (cookies + `localStorage`) | — | `cdp auth export / import / sync` |
 | Launch an independent profile | — | `cdp launch --profile DIR` |
 | Diagnostics | — | `cdp doctor` |
-| Automated tests | none | 22 (`node --test`) |
+| Automated tests | none | 24 (`node --test`) |
 | CI | none | GitHub Actions, Ubuntu + Windows |
-| Docs | README + SKILL | + upstream policy, auth-transfer design, roadmap, changelog |
+| Docs | README + SKILL | + auth-transfer design, roadmap, changelog |
 | Runtime dependencies | none, Node 22+ | same |
-| Consent model | one prompt per tab + one per browser start (daemons) | upstream page commands unchanged; new commands use one connection per browser per run |
-| License | MIT | MIT, upstream copyright retained |
-
-No breaking changes to upstream commands: `list`, `snap`, `eval`, `shot`, `html`, `nav`, `net`, `click`, `clickxy`, `type`, `loadall`, `evalraw`, `open`, `stop`.
+| Consent model | one prompt per tab + one per browser start (daemons) | page commands: one daemon per tab; `auth` / `launch` / `doctor`: one connection per browser per run |
+| License | MIT | MIT, attribution in NOTICE |
 
 ## What this repo adds
 
@@ -39,7 +39,7 @@ No breaking changes to upstream commands: `list`, `snap`, `eval`, `shot`, `html`
 | `cdp launch --profile DIR` | Start a detached, independent browser on a dedicated profile with its own debugging port. |
 | `cdp doctor` | Show detected browsers and `DevToolsActivePort` files, without printing secrets. |
 | Tests and CI | Pin the behaviour with `node --test` and GitHub Actions. |
-| Maintenance docs | Upstream baseline, the two-hunk extension surface, release process and roadmap. |
+| Maintenance docs | Extension surface, release process and roadmap. |
 
 ## Install
 
@@ -104,7 +104,7 @@ If the browser writes `DevToolsActivePort` somewhere non-standard, set `CDP_PORT
 **Sandboxed environments** that deny `AF_UNIX` `bind()` (containers, cloud IDEs) fail with `listen EPERM`: set `CDP_DAEMON_TCP=1` and the per-tab daemon uses a loopback port instead.
 
 
-## Upstream commands
+## Page commands
 
 ```bash
 cdp list                              # open tabs + unique target prefixes
@@ -124,7 +124,7 @@ cdp open   [url]                      # new tab; shares the browser daemon, the 
 cdp stop   [target]
 ```
 
-## New commands
+## Login-state commands
 
 ```bash
 # what is visible; no secrets printed
@@ -169,7 +169,7 @@ Source discovery picks the **newest** existing default-profile `DevToolsActivePo
 Chrome/Edge ask **"Allow remote debugging?"** when a new CDP connection attaches to a profile that holds saved data. That is a security boundary, not a bug:
 
 - a fresh profile has no data and no logins; a profile with logins will always ask;
-- upstream page commands hold **one daemon per tab**, so each tab prompts once and reuses the daemon for 20 idle minutes;
+- page commands hold **one daemon per tab**, so each tab prompts once and reuses the daemon for 20 idle minutes;
 - `list` / `open` hold **one browser-level daemon per browser start**, so the commands you run to find your tabs no longer prompt every time;
 - the new auth commands hold **one browser-level connection per browser per run**, so a `sync` shows at most two prompts (source + new instance).
 
@@ -181,7 +181,7 @@ No tool can give you "independent instance + live logins + zero consent" at once
 
 ## Maintenance
 
-- Upstream baseline, patch surface and sync procedure: [docs/UPSTREAM.md](docs/UPSTREAM.md)
+- Provenance and the extension surface: [docs/UPSTREAM.md](docs/UPSTREAM.md)
 - Auth-transfer design and protocol calls: [docs/AUTH-TRANSFER.md](docs/AUTH-TRANSFER.md)
 - Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 - Promotion playbook and post drafts: [docs/TRAFFIC.md](docs/TRAFFIC.md)
@@ -196,4 +196,4 @@ npm run check   # syntax + tests
 
 ## License and attribution
 
-MIT. Upstream code Copyright (c) 2026 pasky; additions Copyright (c) 2026 yidasanqian. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+MIT. Derived from chrome-cdp-skill, Copyright (c) 2026 pasky; this project Copyright (c) 2026 yidasanqian. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
