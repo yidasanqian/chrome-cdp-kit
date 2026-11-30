@@ -20,9 +20,9 @@ live browser ──(one WebSocket)──> kit/cli ──(one WebSocket)──> n
                                          Runtime.evaluate localStorage
 ```
 
-- **One browser-level connection per browser per run.** Flattened sessions (`Target.attachToTarget { flatten: true }`) address tabs without opening more connections, so the browser's consent prompt is per browser, not per tab.
-- **A temporary background tab** is created for storage work and closed afterwards; the user's own tabs are never navigated. (The upstream daemon commands keep their per-tab sessions; auth commands do not touch them.)
-- **No daemon for auth.** The process exits when the command finishes. The browser it launched stays alive because it was spawned detached.
+- **One connection, shared with every other command.** The resident browser daemon holds it; flattened sessions (`Target.attachToTarget { flatten: true }`) address tabs without opening more connections, so a session pays one consent prompt no matter how many tabs it touches.
+- **A temporary background tab** is created for storage work and closed afterwards; the user's own tabs are never navigated.
+- **No per-command connection.** `auth` rides the daemon that `list` and the page commands already use, so it adds no prompt of its own; `launch` / `auth sync` leave that daemon running for the instance they started.
 - **No profile copy.** Only cookies and the `localStorage` of named origins move.
 
 ## Protocol sequence
@@ -51,8 +51,8 @@ live browser ──(one WebSocket)──> kit/cli ──(one WebSocket)──> n
 The "Allow remote debugging?" dialog is the browser asking whether an external client may control a session that contains saved data. It is **per connection**, and it is orthogonal to profile choice:
 
 - a fresh profile has no data and no logins;
-- a profile with logins will ask, whether it is the daily profile, a clone, or the new instance after import;
-- upstream page commands deliberately hold a daemon per tab so the prompt appears once per tab; `list` / `open` hold one browser-level daemon per browser start, so tab discovery stops costing a prompt per call; the new auth commands hold one connection per browser per run.
+- a browser started with `--remote-debugging-port` — the `launch` / `auth sync` target — accepts the connection without a dialog even once its profile holds data (verified on Chrome 157). The dialog belongs to the `chrome://inspect` toggle path, where an already-running browser enables debugging after the fact;
+- one browser-level daemon per browser start holds the only connection: `list`, `open`, page commands and `auth` share it, so the prompt appears once per browser start, not once per tab or per run. The daemon exits after idle time (`CDP_DAEMON_IDLE_MIN`, default 20 minutes) or on `cdp stop`.
 
 This project accepts the boundary. It does not attempt to suppress the prompt.
 
@@ -83,4 +83,4 @@ This project accepts the boundary. It does not attempt to suppress the prompt.
 
 - Enumerating every origin without visiting it is not supported; `--origin` is explicit by design.
 - Some apps keep auth in IndexedDB; a future opt-in could transfer it, at the cost of more sensitive data.
-- A resident mode would remove repeated prompts at the cost of a daemon; upstream already has the daemon machinery for tabs.
+- A resident mode was the open question; it shipped as the one browser daemon (idle window `CDP_DAEMON_IDLE_MIN`), which is why `auth` costs no prompt of its own.

@@ -7,7 +7,6 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { connect } from './client.mjs';
 import { parseDomains, parseOptions, parseOrigins, parseTimeout } from './args.mjs';
 import { exportAuth, importAuth } from './auth.mjs';
 import { launchBrowser } from './launch.mjs';
@@ -45,7 +44,8 @@ Options:
   -h, --help                this text
 
 auth files are plaintext credentials. Prefer "auth sync", and delete exports.
-The browser may ask "Allow remote debugging?" once per browser per run.
+The browser asks "Allow remote debugging?" once per browser start; that approval is reused by every
+command for CDP_DAEMON_IDLE_MIN minutes (default 20), and "cdp stop" drops it.
 `;
 
 const LAUNCH_HELP = `cdp launch ${VERSION} — start an independent browser profile
@@ -106,53 +106,40 @@ function printErrors(errors) {
   for (const error of errors ?? []) console.error(`! ${error.origin}: ${error.message}`);
 }
 
-async function exportCommand(values, origins, domains, timeoutMs) {
+async function exportCommand(values, origins, domains, timeoutMs, api) {
   if (!values.out) throw new Error('--out is required because the payload contains credentials');
   const portFile = resolveSourcePort(values);
-  const send = await connect(wsFor(portFile));
-  try {
-    const auth = await exportAuth({ send, origins, domains, timeoutMs });
-    await writeFile(values.out, `${JSON.stringify(auth, null, 2)}\n`, { mode: 0o600 });
-    report(
-      values,
-      { portFile, out: values.out, cookies: auth.cookies.length, origins: Object.keys(auth.localStorage) },
-      (summary) => console.log(`✓ ${summary.cookies} cookies, ${summary.origins.length} origins → ${summary.out}`),
-    );
-    printErrors(auth.errors);
-  } finally {
-    send.close();
-  }
+  const send = await api.browserSend(wsFor(portFile));
+  const auth = await exportAuth({ send, origins, domains, timeoutMs });
+  await writeFile(values.out, `${JSON.stringify(auth, null, 2)}\n`, { mode: 0o600 });
+  report(
+    values,
+    { portFile, out: values.out, cookies: auth.cookies.length, origins: Object.keys(auth.localStorage) },
+    (summary) => console.log(`✓ ${summary.cookies} cookies, ${summary.origins.length} origins → ${summary.out}`),
+  );
+  printErrors(auth.errors);
 }
 
-async function importCommand(values, origins, timeoutMs) {
+async function importCommand(values, origins, timeoutMs, api) {
   if (!values.auth) throw new Error('--auth is required');
   const auth = JSON.parse(await readFile(values.auth, 'utf8'));
   const portFile = resolveTargetPort(values);
-  const send = await connect(wsFor(portFile));
-  try {
-    const result = await importAuth({ send, auth, origins, timeoutMs });
-    report(values, { portFile, ...result }, (summary) => {
-      console.log(`✓ ${summary.cookies} cookies, ${summary.origins.length} origins → ${portFile}`);
-    });
-    printErrors(result.errors);
-  } finally {
-    send.close();
-  }
+  const send = await api.browserSend(wsFor(portFile));
+  const result = await importAuth({ send, auth, origins, timeoutMs });
+  report(values, { portFile, ...result }, (summary) => {
+    console.log(`✓ ${summary.cookies} cookies, ${summary.origins.length} origins → ${portFile}`);
+  });
+  printErrors(result.errors);
 }
 
-async function syncCommand(values, origins, domains, timeoutMs) {
+async function syncCommand(values, origins, domains, timeoutMs, api) {
   if (!values.profile) throw new Error('--profile is required (use a dedicated directory, never your daily profile)');
   if (values['source-profile'] && resolve(values['source-profile']) === resolve(values.profile)) {
     throw new Error('source and target profiles must differ');
   }
   const sourcePort = resolveSourcePort(values);
-  const source = await connect(wsFor(sourcePort));
-  let auth;
-  try {
-    auth = await exportAuth({ send: source, origins, domains, timeoutMs });
-  } finally {
-    source.close();
-  }
+  const source = await api.browserSend(wsFor(sourcePort));
+  const auth = await exportAuth({ send: source, origins, domains, timeoutMs });
 
   const launched = await launchBrowser({
     browser: values.browser ?? 'auto',
@@ -160,17 +147,12 @@ async function syncCommand(values, origins, domains, timeoutMs) {
     url: values.url ?? 'about:blank',
     headless: Boolean(values.headless),
   });
-  const target = await connect(launched.wsUrl);
-  let result;
+  const target = await api.browserSend(launched.wsUrl);
+  const result = await importAuth({ send: target, auth, origins, timeoutMs });
   let closed = false;
-  try {
-    result = await importAuth({ send: target, auth, origins, timeoutMs });
-    if (values['close-after-import']) {
-      await target('Browser.close').catch(() => {});
-      closed = true;
-    }
-  } finally {
-    target.close();
+  if (values['close-after-import']) {
+    await target('Browser.close').catch(() => {});
+    closed = true;
   }
 
   report(
@@ -195,7 +177,7 @@ async function syncCommand(values, origins, domains, timeoutMs) {
   printErrors(result.errors);
 }
 
-async function launchCommand(values, origins, timeoutMs) {
+async function launchCommand(values, origins, timeoutMs, api) {
   if (!values.profile) throw new Error('--profile is required (use a dedicated directory, never your daily profile)');
   const payload = values.auth ? JSON.parse(await readFile(values.auth, 'utf8')) : null;
   const closeAfter = Boolean(values['close-after-import']);
@@ -209,15 +191,11 @@ async function launchCommand(values, origins, timeoutMs) {
   let result = { cookies: 0, origins: [] };
   let closed = false;
   if (payload || closeAfter) {
-    const send = await connect(launched.wsUrl);
-    try {
-      if (payload) result = await importAuth({ send, auth: payload, origins, timeoutMs });
-      if (closeAfter) {
-        await send('Browser.close').catch(() => {});
-        closed = true;
-      }
-    } finally {
-      send.close();
+    const send = await api.browserSend(launched.wsUrl);
+    if (payload) result = await importAuth({ send, auth: payload, origins, timeoutMs });
+    if (closeAfter) {
+      await send('Browser.close').catch(() => {});
+      closed = true;
     }
   }
 
@@ -260,7 +238,7 @@ async function doctor(values) {
   if (!ports.some((entry) => entry.exists)) console.log('\nNo active debugging port. Enable it once in the source browser.');
 }
 
-async function runAuth(argv) {
+async function runAuth(argv, api) {
   const [sub, ...rest] = argv;
   if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
     console.log(AUTH_HELP);
@@ -282,12 +260,12 @@ async function runAuth(argv) {
   const timeoutMs = parseTimeout(values.timeout);
   const origins = parseOrigins(values.origin);
   const domains = parseDomains(values.domain);
-  if (sub === 'export') return exportCommand(values, origins, domains, timeoutMs);
-  if (sub === 'import') return importCommand(values, origins, timeoutMs);
-  return syncCommand(values, origins, domains, timeoutMs);
+  if (sub === 'export') return exportCommand(values, origins, domains, timeoutMs, api);
+  if (sub === 'import') return importCommand(values, origins, timeoutMs, api);
+  return syncCommand(values, origins, domains, timeoutMs, api);
 }
 
-async function runLaunch(argv) {
+async function runLaunch(argv, api) {
   const { values, positionals } = parseOptions(argv);
   if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`);
   if (values.help) {
@@ -300,7 +278,7 @@ async function runLaunch(argv) {
   }
   const timeoutMs = parseTimeout(values.timeout);
   const origins = parseOrigins(values.origin);
-  return launchCommand(values, origins, timeoutMs);
+  return launchCommand(values, origins, timeoutMs, api);
 }
 
 async function runDoctor(argv) {
@@ -313,9 +291,9 @@ async function runDoctor(argv) {
   return doctor(values);
 }
 
-export async function run(command, argv) {
-  if (command === 'auth') return runAuth(argv);
-  if (command === 'launch') return runLaunch(argv);
+export async function run(command, argv, api) {
+  if (command === 'auth') return runAuth(argv, api);
+  if (command === 'launch') return runLaunch(argv, api);
   if (command === 'doctor') return runDoctor(argv);
   throw new Error(`unknown kit command: ${command}`);
 }

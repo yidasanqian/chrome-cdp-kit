@@ -28,8 +28,8 @@ neither answers, the port is dead — check `cdp doctor` and the `DevToolsActive
 
 ## `listen EPERM: operation not permitted ... cdp-*.sock`
 
-A sandbox (container, enterprise MDM, cloud IDE) denied `AF_UNIX` `socket()`/`bind()`. The per-tab
-daemon cannot create its socket, so every page command fails while `list` still works.
+A sandbox (container, enterprise MDM, cloud IDE) denied `AF_UNIX` `socket()`/`bind()`. The daemon
+cannot create its socket, so every command fails.
 
 ```bash
 export CDP_DAEMON_TCP=1     # PowerShell: $env:CDP_DAEMON_TCP = 1
@@ -51,15 +51,17 @@ The toggle is off, or the profile lives somewhere non-standard.
 
 ## `Daemon failed to start — did you click Allow in Chrome?`
 
-The daemon connects to Chrome before serving the CLI, and Chrome blocks that connection behind the
-**Allow remote debugging?** prompt. Approve it once. If no prompt appears, the profile may have the
-toggle off, or another library keeps the debugging endpoint busy.
+The daemon connects to Chrome before serving the CLI. On the `chrome://inspect` toggle path Chrome
+blocks that connection behind the **Allow remote debugging?** prompt (a browser started with
+`--remote-debugging-port` never shows it, even with profile data — verified on Chrome 157). Approve it
+once. If no prompt appears, the profile may have the toggle off, or another library keeps the
+debugging endpoint busy.
 
 The daemon's own error is written to `<runtime>/daemon-<id>.log` and surfaces verbatim, so a
 rejected upgrade or a listen conflict reports its real cause instead of this message.
 
-`cdp open` no longer costs a prompt of its own: it reuses the browser daemon, and only the new tab
-needs an approval on its first page command.
+`cdp open` costs no prompt of its own: it reuses the browser daemon, and so do the page commands
+that follow on the new tab.
 
 ## Repeated "Allow remote debugging?" prompts
 
@@ -68,13 +70,13 @@ appears — there is no "always allow". Each source of new connections:
 
 | Connection | When it is created | Cost |
 |---|---|---|
-| browser daemon (`cdp-browser-<uuid>`) | first `list` / `open` on a browser start | one prompt, reused until 20 min idle or `cdp stop` |
-| tab daemon (`cdp-<targetId>`) | first page command per tab | one prompt per tab, reused the same way |
-| `cdp auth …` / `launch` / `doctor` | every run | one prompt per run |
+| browser daemon (`cdp-browser-<uuid>`) | first command on a browser start | one prompt, reused by every command and tab until idle or `cdp stop` |
 
-So if prompts keep coming back, something is making new connections: a new tab (`open`), a
-browser restart (new UUID), a daemon that went idle for 20 minutes, or `cdp stop`. Page commands
-on the *same* tab do not prompt again.
+There is only one connection now, so a repeated prompt means a new daemon is being started: a
+browser restart (new UUID), `cdp stop` between commands, a second `DevToolsActivePort` / `--port-file`
+pointing at another browser, or the idle window expiring. Widen the window with
+`CDP_DAEMON_IDLE_MIN=240` when a session has long pauses, and set `CDP_DAEMON_DEBUG=1` to see why a
+daemon died.
 
 The CLI waits ~6 s for the daemon socket. Click **Allow** inside that window; if you are slower the
 command exits, but the daemon keeps waiting and serves the next call without a second prompt.

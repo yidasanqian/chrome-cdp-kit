@@ -3,11 +3,10 @@
 // Uses raw CDP over WebSocket, no Puppeteer dependency.
 // Requires Node 22+ (built-in WebSocket).
 //
-// Per-tab persistent daemon: page commands go through a daemon that holds
-// the CDP session open. Chrome's "Allow debugging" modal fires once per
-// daemon (= once per tab). Daemons auto-exit after 20min idle.
-// `list` / `open` run on a second, browser-level daemon so the consent prompt
-// is paid once per browser start instead of once per invocation.
+// One persistent daemon per browser start holds the single CDP connection:
+// `list`, `open`, every page command and `auth` run through it, so Chrome's
+// "Allow debugging" modal is paid once per browser start instead of once per
+// tab or per invocation. It auto-exits after 20min idle (CDP_DAEMON_IDLE_MIN).
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, statSync } from 'fs';
 import { homedir } from 'os';
@@ -18,9 +17,15 @@ import { browserDaemonId, daemonPortFile, daemonSocket, formatDaemonEndpoint, pa
 
 const TIMEOUT = 15000;
 const NAVIGATION_TIMEOUT = 30000;
-const IDLE_TIMEOUT = 20 * 60 * 1000;
+// A long agent session outlives the default 20min idle window; extending it
+// keeps the one consent approval alive instead of paying a new dialog.
+const IDLE_MINUTES = Number(process.env.CDP_DAEMON_IDLE_MIN ?? 20);
+const IDLE_TIMEOUT = (Number.isFinite(IDLE_MINUTES) && IDLE_MINUTES > 0 ? IDLE_MINUTES : 20) * 60 * 1000;
 const DAEMON_CONNECT_RETRIES = 20;
 const DAEMON_CONNECT_DELAY = 300;
+// CDP_DAEMON_DEBUG=1 keeps the daemon's stderr attached so a crash is visible
+// instead of landing in daemon-<id>.log only.
+const DAEMON_DEBUG = /^(1|true|yes)$/i.test(process.env.CDP_DAEMON_DEBUG ?? '');
 const MIN_TARGET_PREFIX_LEN = 8;
 const IS_WINDOWS = process.platform === 'win32';
 if (!IS_WINDOWS) process.umask(0o077);
@@ -30,7 +35,11 @@ const RUNTIME_DIR = IS_WINDOWS
     ? resolve(process.env.XDG_RUNTIME_DIR, 'cdp')
     : resolve(homedir(), '.cache', 'cdp');
 try { mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 }); } catch {}
-const PAGES_CACHE = resolve(RUNTIME_DIR, 'pages.json');
+// Page cache is per browser: the daily browser and a launched profile can both
+// be debuggable, and a shared cache let one overwrite the other's target ids.
+function pagesCachePath(key) {
+  return resolve(RUNTIME_DIR, `pages-${key}.json`);
+}
 
 // chrome-cdp-kit fix for upstream #19 — sandboxes that deny AF_UNIX bind with
 // EPERM get the daemon on a loopback port instead (CDP_DAEMON_TCP=1).
@@ -546,6 +555,26 @@ async function evalRawStr(cdp, sid, method, paramsJson) {
   return JSON.stringify(result, null, 2);
 }
 
+// Page commands run against one attached tab session. Single implementation:
+// the browser daemon calls it for whichever tab the CLI names.
+async function runPageCommand(cdp, sessionId, targetId, cmd, args) {
+  switch (cmd) {
+    case 'snap': case 'snapshot': return snapshotStr(cdp, sessionId, true);
+    case 'eval': return evalStr(cdp, sessionId, args[0]);
+    case 'shot': case 'screenshot': return shotStr(cdp, sessionId, args[0], targetId);
+    case 'html': return htmlStr(cdp, sessionId, args[0]);
+    case 'nav': case 'navigate': return navStr(cdp, sessionId, args[0]);
+    case 'net': case 'network': return netStr(cdp, sessionId);
+    case 'click': return clickStr(cdp, sessionId, args[0]);
+    case 'clickxy': return clickXyStr(cdp, sessionId, args[0], args[1]);
+    case 'drag': return dragStr(cdp, sessionId, args);
+    case 'type': return typeStr(cdp, sessionId, args[0]);
+    case 'loadall': return loadAllStr(cdp, sessionId, args[0], args[1] ? parseInt(args[1]) : 1500);
+    case 'evalraw': return evalRawStr(cdp, sessionId, args[0], args[1]);
+    default: throw new Error(`Unknown command: ${cmd}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Daemon spawn guard + failure log
 // ---------------------------------------------------------------------------
@@ -656,116 +685,12 @@ async function listenDaemon(server, key, token) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-tab daemon
-// ---------------------------------------------------------------------------
-
-async function runDaemon(targetId) {
-  // chrome-cdp-kit: published with the loopback port in TCP mode (upstream #19).
-  const token = crypto.randomUUID();
-
-  const cdp = new CDP();
-  try {
-    await cdp.connect(getWsUrl());
-  } catch (e) {
-    recordDaemonFailure(targetId, `Cannot connect to the browser: ${e.message}`);
-    process.exit(1);
-  }
-
-  let sessionId;
-  try {
-    const res = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    sessionId = res.sessionId;
-  } catch (e) {
-    process.stderr.write(`Daemon: attach failed: ${e.message}\n`);
-    cdp.close();
-    process.exit(1);
-  }
-
-  // Shutdown helpers
-  let alive = true;
-  function shutdown() {
-    if (!alive) return;
-    alive = false;
-    server.close();
-    if (!IS_WINDOWS) try { unlinkSync(sockPath(targetId)); } catch {}
-    if (DAEMON_TCP) try { unlinkSync(portPath(targetId)); } catch {}
-    cdp.close();
-    process.exit(0);
-  }
-
-  // Exit if target goes away or Chrome disconnects
-  cdp.onEvent('Target.targetDestroyed', (params) => {
-    if (params.targetId === targetId) shutdown();
-  });
-  cdp.onEvent('Target.detachedFromTarget', (params) => {
-    if (params.sessionId === sessionId) shutdown();
-  });
-  cdp.onClose(() => shutdown());
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
-
-  // Idle timer
-  let idleTimer = setTimeout(shutdown, IDLE_TIMEOUT);
-  function resetIdle() {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(shutdown, IDLE_TIMEOUT);
-  }
-
-  // Handle a command
-  async function handleCommand({ cmd, args }) {
-    resetIdle();
-    try {
-      let result;
-      switch (cmd) {
-        case 'list': {
-          const pages = await getPages(cdp);
-          result = formatPageList(pages);
-          break;
-        }
-        case 'list_raw': {
-          const pages = await getPages(cdp);
-          result = JSON.stringify(pages);
-          break;
-        }
-        case 'snap': case 'snapshot': result = await snapshotStr(cdp, sessionId, true); break;
-        case 'eval': result = await evalStr(cdp, sessionId, args[0]); break;
-        case 'shot': case 'screenshot': result = await shotStr(cdp, sessionId, args[0], targetId); break;
-        case 'html': result = await htmlStr(cdp, sessionId, args[0]); break;
-        case 'nav': case 'navigate': result = await navStr(cdp, sessionId, args[0]); break;
-        case 'net': case 'network': result = await netStr(cdp, sessionId); break;
-        case 'click': result = await clickStr(cdp, sessionId, args[0]); break;
-        case 'clickxy': result = await clickXyStr(cdp, sessionId, args[0], args[1]); break;
-        case 'drag': result = await dragStr(cdp, sessionId, args); break;
-        case 'type': result = await typeStr(cdp, sessionId, args[0]); break;
-        case 'loadall': result = await loadAllStr(cdp, sessionId, args[0], args[1] ? parseInt(args[1]) : 1500); break;
-        case 'evalraw': result = await evalRawStr(cdp, sessionId, args[0], args[1]); break;
-        case 'stop': return { ok: true, result: '', stopAfter: true };
-        default: return { ok: false, error: `Unknown command: ${cmd}` };
-      }
-      return { ok: true, result: result ?? '' };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }
-
-  const server = createDaemonServer({ token, handle: handleCommand, onStop: shutdown });
-
-  server.on('error', (e) => {
-    recordDaemonFailure(targetId, `Daemon server listen failed: ${e.message}`);
-    process.exit(1);
-  });
-
-  await listenDaemon(server, targetId, token);
-  clearDaemonFailure(targetId);
-}
-
-// ---------------------------------------------------------------------------
-// Browser daemon — one connection per browser, reused by list/open
+// Browser daemon — the only CDP connection, shared by every command
 // ---------------------------------------------------------------------------
 // Chrome's consent dialog is per connection, not per app, and the daily profile
-// always asks. A daemon per tab already amortises page commands; this one does
-// the same for the browser-level commands, so `list` no longer costs a prompt
-// every time it runs.
+// always asks. One daemon per browser start therefore covers `list`, `open`,
+// every page command and `auth`: tabs are attached over this same connection,
+// which asks nobody. `CDP_DAEMON_IDLE_MIN` widens the idle window.
 
 async function runBrowserDaemon(wsUrlArg) {
   const wsUrl = wsUrlArg || getWsUrl();
@@ -780,29 +705,57 @@ async function runBrowserDaemon(wsUrlArg) {
     process.exit(1);
   }
 
-  async function handle({ cmd, args = [] }) {
+  // One attached session per tab, reused by later commands. Attaching over an
+  // existing browser connection is not a new consent event.
+  const sessions = new Map();
+  async function sessionFor(targetId) {
+    const known = sessions.get(targetId);
+    if (known) return known;
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    sessions.set(targetId, sessionId);
+    return sessionId;
+  }
+  cdp.onEvent('Target.detachedFromTarget', ({ sessionId }) => {
+    for (const [targetId, known] of sessions) if (known === sessionId) sessions.delete(targetId);
+  });
+  cdp.onEvent('Target.targetDestroyed', ({ targetId }) => sessions.delete(targetId));
+
+  async function handle(req) {
     resetIdle();
+    const { cmd, args = [] } = req;
     try {
       switch (cmd) {
         case 'list': case 'ls': {
           const pages = await getPages(cdp);
-          writeFileSync(PAGES_CACHE, JSON.stringify(pages), { mode: 0o600 });
+          writeFileSync(pagesCachePath(key), JSON.stringify(pages), { mode: 0o600 });
           return { ok: true, result: formatPageList(pages) };
         }
         case 'list_raw': {
-          return { ok: true, result: JSON.stringify(await getPages(cdp)) };
+          const pages = await getPages(cdp);
+          writeFileSync(pagesCachePath(key), JSON.stringify(pages), { mode: 0o600 });
+          return { ok: true, result: JSON.stringify(pages) };
         }
         case 'open': {
           const url = args[0] || 'about:blank';
           const { targetId } = await cdp.send('Target.createTarget', { url });
+          sessions.delete(targetId);
           const pages = await getPages(cdp);
           if (!pages.some(p => p.targetId === targetId)) pages.push({ targetId, title: url, url });
-          writeFileSync(PAGES_CACHE, JSON.stringify(pages), { mode: 0o600 });
+          writeFileSync(pagesCachePath(key), JSON.stringify(pages), { mode: 0o600 });
           return {
             ok: true,
             result: `Opened new tab: ${targetId.slice(0, 8)}  ${url}\n` +
-              'Note: this tab will need "Allow debugging?" approval on first access.',
+              'Note: commands on this tab reuse the same approval.',
           };
+        }
+        case 'page': {
+          const sessionId = await sessionFor(req.targetId);
+          const result = await runPageCommand(cdp, sessionId, req.targetId, req.command, req.args ?? []);
+          return { ok: true, result: result ?? '' };
+        }
+        case 'cdp': {
+          const sessionId = req.sessionId ?? (req.targetId ? await sessionFor(req.targetId) : undefined);
+          return { ok: true, result: await cdp.send(req.method, req.params ?? {}, sessionId) };
         }
         case 'stop': return { ok: true, result: '', stopAfter: true };
         default: return { ok: false, error: `Unknown command: ${cmd}` };
@@ -878,7 +831,7 @@ async function getOrStartDaemon(key, daemonArgs, hint) {
   if (lock) {
     const child = spawn(process.execPath, [process.argv[1], ...daemonArgs], {
       detached: true,
-      stdio: 'ignore',
+      stdio: DAEMON_DEBUG ? 'inherit' : 'ignore',
     });
     child.unref();
   }
@@ -895,10 +848,6 @@ async function getOrStartDaemon(key, daemonArgs, hint) {
   }
   releaseSpawnLock(lock);
   throw new Error(`Daemon failed to start — did you click Allow in ${hint}?`);
-}
-
-function getOrStartTabDaemon(targetId) {
-  return getOrStartDaemon(targetId, ['_daemon', targetId], 'Chrome');
 }
 
 function getOrStartBrowserDaemon() {
@@ -963,33 +912,35 @@ function sendCommand(conn, req) {
 // Stop daemons
 // ---------------------------------------------------------------------------
 
-async function stopDaemons(targetPrefix) {
-  if (!targetPrefix) {
-    try {
-      const conn = await connectToDaemon(browserDaemonId(getWsUrl()));
-      await sendCommand(conn, { cmd: 'stop' });
-    } catch {}
-  }
-  if (!existsSync(PAGES_CACHE)) return;
-  const pages = JSON.parse(readFileSync(PAGES_CACHE, 'utf8'));
-  const targets = targetPrefix
-    ? [resolvePrefix(targetPrefix, pages.map(p => p.targetId), 'target')]
-    : pages.map(p => p.targetId);
-
-  for (const targetId of targets) {
-    const sp = sockPath(targetId);
-    try {
-      const conn = await connectToDaemon(targetId);
-      await sendCommand(conn, { cmd: 'stop' });
-    } catch {
-      if (!IS_WINDOWS) try { unlinkSync(sp); } catch {}
-    }
-  }
+// One daemon per browser now owns every command, so `stop` is a single request.
+// A target argument is accepted for compatibility with existing scripts and
+// ignored: there are no per-tab daemons left to stop.
+async function stopDaemons() {
+  try {
+    const conn = await connectToDaemon(browserDaemonId(getWsUrl()));
+    await sendCommand(conn, { cmd: 'stop' });
+  } catch {}
 }
 
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
+
+// Daemon-backed CDP for the kit commands: they share the connection that
+// `list` / page commands already use, so `auth export` costs no extra dialog.
+// Each call opens its own short-lived IPC socket to the daemon; caching the
+// socket would hand a closed one to the next call.
+function daemonSend(wsUrl) {
+  const key = browserDaemonId(wsUrl);
+  const connectDaemon = () => getOrStartDaemon(key, ['_browser', wsUrl], 'Chrome');
+  const send = async (method, params = {}, sessionId) => {
+    const response = await sendCommand(await connectDaemon(), { cmd: 'cdp', method, params, sessionId });
+    if (!response.ok) throw new Error(response.error);
+    return response.result;
+  };
+  send.close = () => {}; // the daemon owns the browser connection
+  return send;
+}
 
 async function runViaBrowserDaemon(cmd, args = []) {
   const conn = await getOrStartBrowserDaemon();
@@ -1025,8 +976,8 @@ Usage: cdp <command> [args]
   evalraw <target> <method> [json]  Send a raw CDP command; returns JSON result
                                     e.g. evalraw <t> "DOM.getDocument" '{}'
   open  [url]                       Open a new tab (default: about:blank)
-                                    Uses the browser daemon; the new tab still needs its own Allow
-  stop  [target]                    Stop daemon(s) — no target stops the tab daemons and the browser daemon
+                                    Uses the browser daemon; commands on the new tab reuse that approval
+  stop  [target]                    Stop the browser daemon (one per browser start; the target is ignored)
 
   -- chrome-cdp-kit additions --
   auth export --out <file>          Read cookies + --origin localStorage from the live browser
@@ -1056,16 +1007,17 @@ EVAL SAFETY NOTE
   collect all data in a single eval.
 
 DAEMON IPC (for advanced use / scripting)
-  Each tab runs a persistent daemon at Unix socket in the runtime dir (see below).
-  list/open share a browser-level daemon ("cdp-browser-<uuid>"), one per browser
-  start, so repeated calls reuse a single consent approval.
+  One persistent daemon per browser start ("cdp-browser-<uuid>") holds the only
+  CDP connection, at a Unix socket in the runtime dir. list, open, page commands
+  and auth all reuse it, so the consent dialog is paid once per browser start.
   Protocol: newline-delimited JSON (one JSON object per line, UTF-8).
-    Request:  {"id":<number>, "cmd":"<command>", "args":["arg1","arg2",...]}
-    Response: {"id":<number>, "ok":true,  "result":"<string>"}
+    Request:  {"id":<number>, "cmd":"page", "targetId":"<id>", "command":"snap", "args":[...]}
+           or {"id":<number>, "cmd":"cdp", "method":"DOM.getDocument", "params":{}, "sessionId":"..."}
+    Response: {"id":<number>, "ok":true,  "result":<any>}
            or {"id":<number>, "ok":false, "error":"<message>"}
-  Commands mirror the CLI: snap, eval, shot, html, nav, net, click, clickxy,
-  type, loadall, drag, evalraw, stop. Use evalraw to send arbitrary CDP methods.
-  The socket disappears after 20 min of inactivity or when the tab closes.
+  Page commands: snap, eval, shot, html, nav, net, click, clickxy, type, loadall,
+  drag, evalraw. The socket disappears after 20 min of inactivity
+  (CDP_DAEMON_IDLE_MIN) or when the browser exits.
 `;
 
 const NEEDS_TARGET = new Set([
@@ -1077,7 +1029,6 @@ async function main() {
   const [cmd, ...args] = process.argv.slice(2);
 
   // Daemon mode (internal)
-  if (cmd === '_daemon') { await runDaemon(args[0]); return; }
   if (cmd === '_browser') { await runBrowserDaemon(args[0]); return; }
 
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
@@ -1087,7 +1038,7 @@ async function main() {
   // chrome-cdp-kit extension hook: additions live in ./kit/cli.mjs (do not move)
   if (cmd && !cmd.startsWith('_')) {
     const { handles, run: runKit } = await import('./kit/cli.mjs');
-    if (handles(cmd)) { await runKit(cmd, args); return; }
+    if (handles(cmd)) { await runKit(cmd, args, { browserSend: daemonSend }); return; }
   }
 
   // Browser-level commands share one daemon: the consent prompt is per
@@ -1105,7 +1056,7 @@ async function main() {
 
   // Stop
   if (cmd === 'stop') {
-    await stopDaemons(args[0]);
+    await stopDaemons();
     return;
   }
 
@@ -1123,14 +1074,24 @@ async function main() {
   }
 
   // Resolve prefix → full targetId from pages cache
-  if (!existsSync(PAGES_CACHE)) {
-    console.error('No page list cached. Run "cdp list" first.');
-    process.exit(1);
-  }
-  const pages = JSON.parse(readFileSync(PAGES_CACHE, 'utf8'));
-  const targetId = resolvePrefix(targetPrefix, pages.map(p => p.targetId), 'target', 'Run "cdp list".');
+  const cachePath = pagesCachePath(browserDaemonId(getWsUrl()));
+  const readCache = () => (existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, 'utf8')) : []);
+  const resolveFrom = (pages) =>
+    resolvePrefix(targetPrefix, pages.map(p => p.targetId), 'target', 'Run "cdp list".');
+  // One request per daemon socket: sendCommand ends the connection after the reply.
+  const onBrowser = async (req) => sendCommand(await getOrStartBrowserDaemon(), req);
 
-  const conn = await getOrStartTabDaemon(targetId);
+  let targetId;
+  try {
+    targetId = resolveFrom(readCache());
+  } catch (first) {
+    // The cache is per browser and only written by `list` / `open`; after an
+    // upgrade or a daemon restart it can be missing. Ask the daemon once instead
+    // of failing a command whose target the browser already knows.
+    const fresh = await onBrowser({ cmd: 'list_raw' });
+    if (!fresh.ok) throw new Error(fresh.error);
+    targetId = resolveFrom(JSON.parse(fresh.result));
+  }
 
   const cmdArgs = args.slice(1);
 
@@ -1154,7 +1115,7 @@ async function main() {
     process.exit(1);
   }
 
-  const response = await sendCommand(conn, { cmd, args: cmdArgs });
+  const response = await onBrowser({ cmd: 'page', targetId, command: cmd, args: cmdArgs });
 
   if (response.ok) {
     if (response.result) console.log(response.result);
@@ -1164,4 +1125,4 @@ async function main() {
   }
 }
 
-main().catch(e => { console.error(e.message); process.exit(1); });
+main().catch(e => { console.error(DAEMON_DEBUG ? e.stack : e.message); process.exit(1); });

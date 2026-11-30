@@ -12,7 +12,7 @@ Short list, kept honest. Nothing here is promised for a date.
 
 ## Later
 
-- A resident mode for repeated syncs (one connection kept open), only if the consent trade-off can be documented clearly.
+- A resident mode shipped as the one browser daemon (idle window `CDP_DAEMON_IDLE_MIN`); revisit only if the idle window needs per-workflow tuning.
 - Playwright `storageState` import/export for interoperability.
 - IndexedDB transfer as an explicit `--with-indexeddb` opt-in.
 - `auth export --include-session-storage` (per-tab semantics make this awkward; keep it opt-in).

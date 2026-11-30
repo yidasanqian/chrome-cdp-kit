@@ -1,14 +1,14 @@
 import { resolve } from 'node:path';
 
 /**
- * Daemon IPC addressing shared by the CLI and the per-tab daemon.
+ * Daemon IPC addressing shared by the CLI and the browser daemon.
  *
  * Upstream binds a Unix socket (`$XDG_RUNTIME_DIR/cdp-<id>.sock`) or a Windows
  * named pipe. Sandboxes that deny AF_UNIX `bind()` with EPERM (upstream #19)
- * break every page command, so `CDP_DAEMON_TCP=1` moves the same newline-
- * delimited JSON protocol onto a loopback port. TCP has no filesystem
- * permissions to inherit, so the port file also carries a random token that the
- * CLI must echo in each request.
+ * break every command, so `CDP_DAEMON_TCP=1` moves the same newline-delimited
+ * JSON protocol onto a loopback port. TCP has no filesystem permissions to
+ * inherit, so the port file also carries a random token that the CLI must echo
+ * in each request.
  */
 
 export function tcpDaemonEnabled(env = process.env) {
@@ -24,7 +24,7 @@ export function daemonPortFile(runtimeDir, targetId) {
 }
 
 /**
- * Daemon id for a browser-level endpoint, used by `list` / `open`.
+ * Daemon id for a browser-level endpoint, used by every command.
  *
  * The trailing UUID of the browser WebSocket URL changes on every browser
  * start, so this daemon can never outlive the connection it holds: a restarted

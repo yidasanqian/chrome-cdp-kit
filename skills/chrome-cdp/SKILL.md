@@ -66,19 +66,19 @@ scripts/cdp.mjs drag    <target> <x1> <y1> <x2> <y2> [steps]  # press -> move ->
 scripts/cdp.mjs type    <target> <text>         # Input.insertText at current focus; works in cross-origin iframes unlike eval
 scripts/cdp.mjs loadall <target> <selector> [ms]  # click "load more" until gone (default 1500ms between clicks)
 scripts/cdp.mjs evalraw <target> <method> [json]  # raw CDP command passthrough
-scripts/cdp.mjs open    [url]                  # open new tab (shares the browser daemon; the tab still needs its own Allow)
-scripts/cdp.mjs stop    [target]               # stop daemon(s)
+scripts/cdp.mjs open    [url]                  # open new tab (reuses the one browser connection)
+scripts/cdp.mjs stop    [target]               # stop the browser daemon
 ```
 
 ### Login state
 
-Move cookies and `localStorage` from the browser you are using into another profile. These commands use **one browser-level connection per browser per run** (not a per-tab daemon), so a consent dialog appears at most once per browser per run.
+Move cookies and `localStorage` from the browser you are using into another profile. These commands run on the same single browser connection as every other command, so they add no consent dialog of their own.
 
 ```bash
 # what is visible; no secrets printed
 scripts/cdp.mjs doctor
 
-# read the live browser (one connection, one Allow prompt)
+# read the live browser on the existing connection (no new Allow prompt)
 scripts/cdp.mjs auth export --out auth.json --origin https://github.com
 
 # write into an already running browser
@@ -115,12 +115,12 @@ CSS px = screenshot image px / DPR
 
 - Prefer `snap --compact` over `html` for page structure.
 - Use `type` (not eval) to enter text in cross-origin iframes — `click`/`clickxy` to focus first, then `type`.
-- Chrome shows an "Allow debugging" modal once per tab on first access. A background daemon keeps the session alive so subsequent commands need no further approval. Daemons auto-exit after 20 minutes of inactivity.
-- `list` and `open` run on a **browser-level daemon** (one per browser start), so repeated calls reuse a single approval instead of prompting every run.
+- One Chrome approval covers the whole session: a single browser-level daemon holds the only CDP connection, and `list`, `open`, page commands and `auth` all share it, including tabs opened later. It exits after 20 idle minutes; set `CDP_DAEMON_IDLE_MIN` to widen that for a long session, and `cdp stop` to drop it now.
+- The Chrome modal belongs to the `chrome://inspect` toggle path: a browser started with a debugging flag — what `launch` / `auth sync` produce — accepts connections without asking, even when its profile holds data (verified on Chrome 157). The dialog appears for an already-running browser where debugging was switched on after the fact.
 
 ## Troubleshooting
 
 - `WebSocket error: error` / `WebSocket rejected ...`: Chromium 128+ origin allowlist. Relaunch the browser with `--remote-allow-origins=*`; `launch` / `auth sync` already pass it.
 - `listen EPERM ... cdp-*.sock`: the sandbox denies Unix socket `bind()`. Set `CDP_DAEMON_TCP=1`; the daemon then uses a loopback port published with a token in `<runtime>/cdp-<id>.port`.
 - Canvas drag does nothing: use `drag`, not `clickxy` — a click sends no intermediate `mouseMoved` events with `buttons: 1`.
-- An Allow prompt on every command: each tab gets its own daemon, and `list` / `open` share a browser-level daemon, so ask once per tab and once per browser start. The login-state commands use one browser-level connection per run instead. `cdp stop` (no target) drops all of them.
+- An Allow prompt on every command: one daemon per browser start now serves every command, so a repeated prompt means new connections are being made. Check for `cdp stop` between commands, a browser restart (new daemon id), a second port file, or `CDP_DAEMON_IDLE_MIN` expiry. `CDP_DAEMON_DEBUG=1` keeps the daemon's stderr visible when it dies.

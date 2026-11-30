@@ -13,7 +13,14 @@ attribution the MIT license requires.
 
 ## Extension surface
 
-Two hunks in `cdp.mjs`, both marked `chrome-cdp-kit`:
+`skills/chrome-cdp/scripts/kit/` holds the additions: auth transfer, launch, doctor, the IPC
+helpers and their tests. `cdp.mjs` holds the CLI itself, including the one browser-level daemon that
+every command shares. That daemon was rewritten here rather than kept upstream-shaped: one
+connection per browser start *is* the consent model, so it cannot live in a side module. Page
+commands, the daemon and `stop` moved with it; `kit/client.mjs` is gone with the last direct
+connection.
+
+The two hunks marked `chrome-cdp-kit` still mark where project code first attached:
 
 1. **USAGE**: five lines listing `auth`, `launch`, `doctor`.
 2. **Dispatch hook** in `main()`:
@@ -22,12 +29,9 @@ Two hunks in `cdp.mjs`, both marked `chrome-cdp-kit`:
    // chrome-cdp-kit extension hook: additions live in ./kit/cli.mjs (do not move)
    if (cmd && !cmd.startsWith('_')) {
      const { handles, run: runKit } = await import('./kit/cli.mjs');
-     if (handles(cmd)) { await runKit(cmd, args); return; }
+     if (handles(cmd)) { await runKit(cmd, args, { browserSend: daemonSend }); return; }
    }
    ```
-
-Everything else lives in `skills/chrome-cdp/scripts/kit/`. Keeping the patch surface this small is
-what keeps the page commands reviewable.
 
 `cdp.mjs` also carries a few marked fix hunks whose comments name the issue they answer (`#19`,
 `#24`, `#40`). The marks stay because the reason behind a behaviour difference is worth keeping next

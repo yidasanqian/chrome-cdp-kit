@@ -20,7 +20,7 @@ Started as a fork of [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skil
 | | [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) | chrome-cdp-kit (this repo) |
 |---|---|---|
 | Drive the live browser / open tabs | yes | yes — same commands and arguments |
-| Per-tab daemon, 20 min idle | yes | yes (unchanged) |
+| Daemon model, 20 min idle | one per tab | one per browser start, shared by every command (`CDP_DAEMON_IDLE_MIN`) |
 | Login-state transfer (cookies + `localStorage`) | — | `cdp auth export / import / sync` |
 | Launch an independent profile | — | `cdp launch --profile DIR` |
 | Diagnostics | — | `cdp doctor` |
@@ -28,7 +28,7 @@ Started as a fork of [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skil
 | CI | none | GitHub Actions, Ubuntu + Windows |
 | Docs | README + SKILL | + auth-transfer design, roadmap, changelog |
 | Runtime dependencies | none, Node 22+ | same |
-| Consent model | one prompt per tab + one per browser start (daemons) | page commands: one daemon per tab; `auth` / `launch` / `doctor`: one connection per browser per run |
+| Consent model | one prompt per tab + one per browser start (daemons) | one prompt per browser start, reused by every command and tab until idle |
 | License | MIT | MIT, attribution in NOTICE |
 
 ## What this repo adds
@@ -75,7 +75,7 @@ Both main routes install `skills/chrome-cdp/` as it is in the repo: no build ste
 npx skills remove chrome-cdp
 ```
 
-Nothing else is left behind: no autostart, no global config, no PATH entry. Live per-tab daemons exit after 20 idle minutes, or right away with `cdp stop`. Installed through pi? Remove it with pi's own package command.
+Nothing else is left behind: no autostart, no global config, no PATH entry. The browser daemon exits after 20 idle minutes, or right away with `cdp stop`. Installed through pi? Remove it with pi's own package command.
 
 ### CLI only
 
@@ -101,7 +101,7 @@ If the browser writes `DevToolsActivePort` somewhere non-standard, set `CDP_PORT
 
 **Chromium 128+** enforces a WebSocket Origin allowlist that this toggle does not populate. A browser you start yourself needs `--remote-allow-origins=*` (or one specific origin) on its command line; browsers started by `cdp launch` / `cdp auth sync` already get the flag. The CLI now names this cause instead of printing a bare handshake error — see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-**Sandboxed environments** that deny `AF_UNIX` `bind()` (containers, cloud IDEs) fail with `listen EPERM`: set `CDP_DAEMON_TCP=1` and the per-tab daemon uses a loopback port instead.
+**Sandboxed environments** that deny `AF_UNIX` `bind()` (containers, cloud IDEs) fail with `listen EPERM`: set `CDP_DAEMON_TCP=1` and the daemon uses a loopback port instead.
 
 
 ## Page commands
@@ -120,7 +120,7 @@ cdp drag   <target> <x1> <y1> <x2> <y2> [steps]   # press → move → release (
 cdp type   <target> "text"
 cdp loadall <target> "selector" [ms]
 cdp evalraw <target> <method> [json]
-cdp open   [url]                      # new tab; shares the browser daemon, the tab itself needs one Allow
+cdp open   [url]                      # new tab; reuses the one browser connection
 cdp stop   [target]
 ```
 
@@ -166,12 +166,12 @@ Source discovery picks the **newest** existing default-profile `DevToolsActivePo
 
 ## Consent, daemons, and what cannot be avoided
 
-Chrome/Edge ask **"Allow remote debugging?"** when a new CDP connection attaches to a profile that holds saved data. That is a security boundary, not a bug:
+Chrome/Edge ask **"Allow remote debugging?"** when a new CDP connection attaches to an already-running profile whose debugging was switched on in `chrome://inspect`. That is a security boundary, not a bug:
 
-- a fresh profile has no data and no logins; a profile with logins will always ask;
-- page commands hold **one daemon per tab**, so each tab prompts once and reuses the daemon for 20 idle minutes;
-- `list` / `open` hold **one browser-level daemon per browser start**, so the commands you run to find your tabs no longer prompt every time;
-- the new auth commands hold **one browser-level connection per browser per run**, so a `sync` shows at most two prompts (source + new instance).
+- a fresh profile has no data and no logins, and a browser started with `--remote-debugging-port` — what `launch` / `auth sync` produce — accepts the connection without asking even after data is written into it (verified on Chrome 157);
+- the dialog belongs to the **`chrome://inspect` toggle path**: an already-running browser where debugging was switched on after the fact. That is the daily browser, and it asks once per connection;
+- **one browser-level daemon per browser start** holds the only connection: `list`, `open`, every page command and `auth` share it, so a session pays that one prompt no matter how many tabs it touches;
+- that daemon exits after 20 idle minutes — `CDP_DAEMON_IDLE_MIN` widens it for a long session — or immediately with `cdp stop`.
 
 No tool can give you "independent instance + live logins + zero consent" at once. This project documents the trade-off instead of hiding it.
 

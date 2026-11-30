@@ -83,7 +83,8 @@ async function writeLocalStorage(send, sessionId, entries) {
 
 /**
  * Reads cookies and the localStorage of `origins` from the browser behind
- * `send`. One connection, one temporary background tab, no user tab touched.
+ * `send`. One temporary background tab on the caller's existing connection,
+ * no user tab touched and no extra consent.
  */
 export async function exportAuth({ send, origins = [], domains = [], timeoutMs = 15_000 }) {
   const { targetId, sessionId } = await openBlankTab(send);

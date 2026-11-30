@@ -21,7 +21,7 @@ Agent 侧触发条件两条：要看你已经打开的页面、替你点/输入/
 | | [chrome-cdp-skill](https://github.com/pasky/chrome-cdp-skill) | chrome-cdp-kit（本项目） |
 |---|---|---|
 | 操作正在用的浏览器 / 已开标签页 | 是 | 是，命令与参数不变 |
-| 每标签页 daemon、20 分钟空闲 | 是 | 是（未改动） |
+| daemon 模型、20 分钟空闲 | 每标签页一个 | 每浏览器启动一个，所有命令共用（`CDP_DAEMON_IDLE_MIN`） |
 | 登录态搬运（cookie + `localStorage`） | — | `cdp auth export / import / sync` |
 | 启动独立 profile | — | `cdp launch --profile DIR` |
 | 诊断 | — | `cdp doctor` |
@@ -29,7 +29,7 @@ Agent 侧触发条件两条：要看你已经打开的页面、替你点/输入/
 | CI | 无 | GitHub Actions，Ubuntu + Windows |
 | 文档 | README + SKILL | 另加登录态搬运设计、路线图、变更日志 |
 | 运行时依赖 | 无，Node 22+ | 相同 |
-| 授权模型 | 每标签页一次（daemon） | 每标签页一次 + 每浏览器启动一次（daemon）；新命令每浏览器每次运行一条连接 |
+| 授权模型 | 每标签页一次 + 每浏览器启动一次（daemon） | 每浏览器启动一次，所有命令与标签页空闲前共用 |
 | 许可证 | MIT | MIT，署名见 NOTICE |
 
 ## 本项目增加了什么
@@ -76,7 +76,7 @@ pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.3.0
 npx skills remove chrome-cdp
 ```
 
-没有别的残留：不注册自启动、不写全局配置、不改 PATH。正在运行的每标签页 daemon 空闲 20 分钟后自行退出，`cdp stop` 可立即结束。用 pi 装的，用 pi 自己的包管理命令移除。
+没有别的残留：不注册自启动、不写全局配置、不改 PATH。浏览器 daemon 空闲 20 分钟后自行退出，`cdp stop` 可立即结束。用 pi 装的，用 pi 自己的包管理命令移除。
 
 ### 只用 CLI
 
@@ -101,7 +101,7 @@ Edge：`edge://inspect` 里的远程调试开关（版本提供时）。
 
 **Chromium 128+** 的 WebSocket 有 Origin 白名单，上面那个开关不会填它。自己启动的浏览器要在命令行加 `--remote-allow-origins=*`（或某一个具体 origin）；`cdp launch` / `cdp auth sync` 启动的浏览器已自带该参数。CLI 现在会直接点明这个原因，不再只吐一句握手错误，见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。
 
-**沙箱环境**（容器、云 IDE）禁止 `AF_UNIX` `bind()` 时会报 `listen EPERM`：设 `CDP_DAEMON_TCP=1`，每标签页 daemon 改走 loopback 端口。
+**沙箱环境**（容器、云 IDE）禁止 `AF_UNIX` `bind()` 时会报 `listen EPERM`：设 `CDP_DAEMON_TCP=1`，daemon 改走 loopback 端口。
 
 
 ## 页面命令
@@ -120,7 +120,7 @@ cdp drag   <target> <x1> <y1> <x2> <y2> [steps]   # 按下 → 移动 → 松开
 cdp type   <target> "text"
 cdp loadall <target> "selector" [ms]
 cdp evalraw <target> <method> [json]
-cdp open   [url]                      # 新标签页；复用浏览器级 daemon，只有这个 tab 自身要授权一次
+cdp open   [url]                      # 新标签页；复用同一条浏览器连接
 cdp stop   [target]
 ```
 
@@ -166,12 +166,12 @@ cdp launch --browser edge --profile "$TEMP/cdp-profile" --auth auth.json --url h
 
 ## 授权、daemon 与无法避免的部分
 
-Chrome/Edge 在一条新的 CDP 连接附加到**有数据的 profile** 时会问「允许远程调试？」。这是安全边界，不是 bug：
+Chrome/Edge 在**已经在跑、事后在 `chrome://inspect` 里打开调试开关**的 profile 上附加新连接时会问「允许远程调试？」。这是安全边界，不是 bug：
 
-- 全新 profile 没有数据也没有登录态；带登录态的 profile 一定会问；
-- 页面命令是**每标签页一个 daemon**：每个 tab 授权一次，之后 20 分钟空闲内复用；
-- `list` / `open` 是**每个浏览器启动一个浏览器级 daemon**：找标签页这类命令不再每次都弹；
-- 新增的 auth 命令是**每个浏览器每次运行一条浏览器级连接**：一次 `sync` 最多两次弹窗（源 + 新实例）。
+- 全新 profile 没有数据也没有登录态；用 `--remote-debugging-port` 启动的浏览器（`launch` / `auth sync` 产生的那种）即使后来写入了数据也**不问**（Chrome 157 实测）；
+- 弹窗只属于 **`chrome://inspect` 开关这条路**：已经跑着的浏览器事后打开调试开关。也就是日常浏览器，它每条连接问一次；
+- **每个浏览器启动一个浏览器级 daemon**，只持有一条连接：`list`、`open`、所有页面命令和 `auth` 共用它，一次会话里无论碰多少标签页都只弹那一次；
+- 该 daemon 空闲 20 分钟自动退出（`CDP_DAEMON_IDLE_MIN` 可调长），`cdp stop` 立即结束。
 
 没有任何工具能同时做到「独立实例 + 实时登录态 + 零授权」。本项目把取舍写清楚，而不是绕过去。
 

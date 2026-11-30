@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on this repo's o
 
 ### Added
 
+- **One connection per browser start, for everything.** Page commands and `auth` now run through the
+  browser daemon instead of opening their own connections, and the per-tab daemon is gone (so is
+  `kit/client.mjs`). A session pays one consent dialog no matter how many tabs it touches:
+  `list → snap → eval → open → snap (new tab) → auth export` is a single WebSocket upgrade in
+  `test/browser-daemon.test.mjs`. `launch` / `auth sync` leave the daemon warm for the instance they
+  started, so later commands on it cost no prompt either. The daemon IPC gained `page` and `cdp`
+  operations; `CDP_DAEMON_IDLE_MIN` widens the idle window and `CDP_DAEMON_DEBUG=1` keeps the
+  daemon's stderr visible when it dies.
 - **Browser-level daemon for `list` / `open`.** The consent dialog is per connection, and `list`
   opened one, printed, and closed it — so every session paid a prompt just to find target ids.
   One daemon per browser start (id derived from the browser UUID) now serves both commands,
@@ -31,6 +39,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on this repo's o
   so a registry entry would only add a global `cdp` binary plus a credential to rotate and a version to
   keep in sync. The CLI-only section documents the clone route instead.
 - `workflow_dispatch` re-runs the release for an existing tag and refreshes its notes.
+
+### Fixed
+
+- **The page cache is per browser and self-heals.** One shared `pages.json` meant a `list` against
+  one browser overwrote the target ids used for another — hit for real with the daily browser and a
+  launched profile both debuggable — and after an upgrade the running daemon wrote the old path while
+  the CLI read the new one. The cache is now `pages-<browser>.json`, and a command that misses it asks
+  the daemon for the live list once on the same connection instead of failing.
+- **Verified on real Chrome 157** (headless and headed, profile holding an imported cookie):
+  `list → snap → eval → snap (second tab) → auth export` keeps exactly **one** established TCP
+  connection to the debug port; `cdp stop` drops it to zero. A browser started with
+  `--remote-debugging-port` accepts those connections without any dialog, which corrects the earlier
+  claim that a data-holding profile always asks — the dialog belongs to the `chrome://inspect` toggle
+  path. Docs updated to say so.
 
 ### Documentation
 

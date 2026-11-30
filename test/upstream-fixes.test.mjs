@@ -67,7 +67,7 @@ test('self-launched browsers allowlist the CDP origin', () => {
 test('help documents drag and keeps exit code zero', () => {
   const help = execFileSync(process.execPath, [CLI, 'help'], { encoding: 'utf8' });
   assert.match(help, /drag\s+<target> <x1> <y1> <x2> <y2>/);
-  assert.match(help, /type, loadall, drag, evalraw, stop/);
+  assert.match(help, /Page commands: snap, eval, shot, html, nav, net, click, clickxy, type, loadall,/);
 });
 
 test('drag without a target fails before touching a browser', () => {
