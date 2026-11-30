@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/), SemVer on this repo's o
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-30
+
 ### Added
 
 - **One connection per browser start, for everything.** Page commands and `auth` now run through the

@@ -1,6 +1,6 @@
 {
   "name": "chrome-cdp-kit",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Chrome DevTools Protocol CLI: drive the live browser and transfer login state into an independent profile.",
   "type": "module",
   "bin": {

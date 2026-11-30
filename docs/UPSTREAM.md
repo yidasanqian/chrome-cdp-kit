@@ -68,7 +68,7 @@ there is no package to publish. A tag that disagrees with `package.json` fails b
 |---|---|---|
 | Claude Code plugin marketplace | `.claude-plugin/marketplace.json` (`metadata.version`) | `/plugin marketplace add yidasanqian/chrome-cdp-kit` |
 | skills CLI (Codex, Cursor, OpenCode, …) | none — the `skills/<name>/SKILL.md` layout is the contract | `npx skills add yidasanqian/chrome-cdp-kit --skill chrome-cdp` |
-| pi | `package.json` (`pi.skills`) | `pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.3.0` |
+| pi | `package.json` (`pi.skills`) | `pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.4.0` |
 
 A registry package would only add a globally installable `cdp` binary, and with it a credential to
 rotate plus a version to keep in sync with the tag. Nothing in this repo or in the skill path depends

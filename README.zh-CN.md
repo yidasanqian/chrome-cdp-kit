@@ -62,7 +62,7 @@ npx skills add yidasanqian/chrome-cdp-kit --skill chrome-cdp
 **pi：**
 
 ```bash
-pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.3.0
+pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.4.0
 ```
 
 两条主路径都是原样安装 `skills/chrome-cdp/`：没有构建步骤、不需要 `npm install`、不写全局状态。如果装过原版 `chrome-cdp` skill，先移除：两者同名。

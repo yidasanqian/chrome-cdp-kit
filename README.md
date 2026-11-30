@@ -61,7 +61,7 @@ Add `-g` to install for every project instead of the current one, and `-a <agent
 **pi:**
 
 ```bash
-pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.3.0
+pi install git:github.com/yidasanqian/chrome-cdp-kit@v1.4.0
 ```
 
 Both main routes install `skills/chrome-cdp/` as it is in the repo: no build step, no `npm install`, no global state. If the original `chrome-cdp` skill is installed, remove it first — both use the skill name `chrome-cdp`.
